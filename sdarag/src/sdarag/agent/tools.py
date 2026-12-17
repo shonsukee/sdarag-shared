@@ -1,0 +1,250 @@
+"""bl_agent のツール定義と実行。
+
+検索・取得は ``WebBackend`` 越しに呼ぶ（本番は lmsearch、テストは偽物）。
+引数の誤りや取得の失敗は例外にせず、エラー文をツール結果として返す。
+1 回の書式ミスや 404 で試行を落とすと、修正の能力ではなく運を測ってしまう（plan B-4）。
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any, Callable, Protocol
+from urllib.parse import urlsplit
+
+from sdarag.agent.code import CodeBuffer
+
+#: fetch_url が 1 回で返す本文の字数（plan B-3）。
+PAGE_CHARS = 8_000
+#: web_search が返す件数。
+SEARCH_RESULTS = 6
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    title: str
+    url: str
+    snippet: str = ""
+
+
+@dataclass(frozen=True)
+class FetchedPage:
+    url: str
+    ok: bool
+    title: str = ""
+    text: str = ""
+    error: str = ""
+
+
+class WebBackend(Protocol):
+    def search(self, query: str) -> list[SearchHit]: ...
+
+    def fetch(self, url: str) -> FetchedPage: ...
+
+
+def _function(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required},
+        },
+    }
+
+
+TOOL_SPECS: list[dict[str, Any]] = [
+    _function(
+        "web_search",
+        "Search the web. Returns titles, URLs and snippets of the top results.",
+        {"query": {"type": "string", "description": "Search query."}},
+        ["query"],
+    ),
+    _function(
+        "fetch_url",
+        f"Fetch a web page and return its main text, {PAGE_CHARS} characters per page. "
+        "The result says how many pages there are; request later pages with `page`.",
+        {
+            "url": {"type": "string", "description": "http(s) URL to fetch."},
+            "page": {"type": "integer", "description": "1-based page number. Default 1."},
+        },
+        ["url"],
+    ),
+    _function(
+        "view_code",
+        "Show the current code with line numbers. Edits made with replace_in_code are reflected.",
+        {
+            "start": {"type": "integer", "description": "First line (1-based). Default 1."},
+            "end": {"type": "integer", "description": "Last line (inclusive). Default: end of the code."},
+        },
+        [],
+    ),
+    _function(
+        "replace_in_code",
+        "Replace one exact occurrence of `old` in the current code with `new`. "
+        "`old` must match exactly one place (copy it from view_code without the line-number prefix). "
+        "Nothing changes when it matches zero or several places.",
+        {
+            "old": {"type": "string", "description": "Exact text to replace."},
+            "new": {"type": "string", "description": "Replacement text. May be empty to delete."},
+        },
+        ["old", "new"],
+    ),
+    _function(
+        "submit",
+        "Finish. The current code becomes your answer. List the URLs you relied on.",
+        {"references": {"type": "array", "items": {"type": "string"}, "description": "URLs you consulted."}},
+        [],
+    ),
+]
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    content: str
+    error: bool = False
+    finished: bool = False
+    references: tuple[str, ...] = ()
+    #: context を詰めるとき、本文の代わりに残す見出し（``fetch_url <url> p.N`` など）。
+    label: str = ""
+
+
+class _ArgError(ValueError):
+    """引数が壊れている。文言はそのままモデルへ返す。"""
+
+
+@dataclass
+class ToolBox:
+    """1 試行ぶんのツール実行。呼び出しの回数と、検索語・取得 URL を記録する。"""
+
+    code: CodeBuffer
+    web: WebBackend
+    page_chars: int = PAGE_CHARS
+    search_results: int = SEARCH_RESULTS
+    calls: Counter[str] = field(default_factory=Counter)
+    searches: list[str] = field(default_factory=list)
+    fetched_urls: list[str] = field(default_factory=list)
+    errors: int = 0
+    #: 同じ試行の中でページ送りしても本文が変わらないよう、取得した本文を持っておく。
+    _pages: dict[str, FetchedPage] = field(default_factory=dict)
+
+    def run(self, name: str, raw_args: str) -> ToolResult:
+        handler = self._handlers().get(name)
+        if handler is None:
+            result = ToolResult(f"Error: Unknown tool {name!r}. Available: {', '.join(self._handlers())}.", error=True)
+        else:
+            self.calls[name] += 1
+            try:
+                result = handler(_parse_args(raw_args))
+            except _ArgError as exc:
+                result = ToolResult(f"Error: {exc}", error=True)
+        if result.error:
+            self.errors += 1
+        return result
+
+    def _handlers(self) -> dict[str, Callable[[dict[str, Any]], ToolResult]]:
+        return {
+            "web_search": self._search,
+            "fetch_url": self._fetch,
+            "view_code": self._view,
+            "replace_in_code": self._replace,
+            "submit": self._submit,
+        }
+
+    def _search(self, args: dict[str, Any]) -> ToolResult:
+        query = _required_str(args, "query")
+        self.searches.append(query)
+        try:
+            hits = self.web.search(query)[: self.search_results]
+        except Exception as exc:  # noqa: BLE001 - 検索基盤の失敗を「結果なし」と区別して数える
+            # ループは別マシンで回るので、サーバの警告は実験側から見えない。tool_errors に残す
+            return ToolResult(f"Error: web search failed: {type(exc).__name__}: {exc}", error=True)
+        if not hits:
+            return ToolResult(f"No results for {query!r}.", label=f"web_search {query}")
+        lines = [f"{i}. {hit.title}\n   {hit.url}\n   {hit.snippet}" for i, hit in enumerate(hits, 1)]
+        return ToolResult("\n".join(lines), label=f"web_search {query}")
+
+    def _fetch(self, args: dict[str, Any]) -> ToolResult:
+        url = _required_str(args, "url")
+        if not url.startswith(("http://", "https://")):
+            raise _ArgError(f"url must start with http:// or https:// (got {url!r}).")
+        if _is_internal(url):
+            raise _ArgError(f"url must be a public address (got {url!r}).")
+        page = _optional_int(args, "page", 1)
+        self.fetched_urls.append(url)
+        fetched = self._pages.get(url)
+        if fetched is None:
+            fetched = self.web.fetch(url)
+            if fetched.ok:
+                self._pages[url] = fetched
+        if not fetched.ok:
+            return ToolResult(f"Error: fetch failed for {url}: {fetched.error}", error=True)
+        chunks = [fetched.text[i : i + self.page_chars] for i in range(0, len(fetched.text), self.page_chars)] or [""]
+        if not 1 <= page <= len(chunks):
+            return ToolResult(f"Error: page {page} is out of range; {url} has {len(chunks)} pages.", error=True)
+        header = f"URL: {url}\nTitle: {fetched.title}\nPage {page}/{len(chunks)}"
+        return ToolResult(f"{header}\n\n{chunks[page - 1]}", label=f"fetch_url {url} p.{page}")
+
+    def _view(self, args: dict[str, Any]) -> ToolResult:
+        start = _optional_int(args, "start", 1)
+        end = _optional_int(args, "end", None)
+        content = self.code.view(start, end)
+        return ToolResult(content, error=content.startswith("Error:"), label=f"view_code {start}-{end or 'end'}")
+
+    def _replace(self, args: dict[str, Any]) -> ToolResult:
+        old = _required_str(args, "old", allow_empty=True)
+        new = _required_str(args, "new", allow_empty=True)
+        result = self.code.replace(old, new)
+        return ToolResult(result.message, error=not result.ok)
+
+    def _submit(self, args: dict[str, Any]) -> ToolResult:
+        raw = args.get("references") or []
+        if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+            raise _ArgError("references must be an array of URL strings.")
+        return ToolResult("Submitted.", finished=True, references=tuple(raw))
+
+
+def _parse_args(raw: str) -> dict[str, Any]:
+    try:
+        value = json.loads(raw or "{}")
+    except json.JSONDecodeError as exc:
+        raise _ArgError(f"arguments are not valid JSON ({exc.msg}). Send a JSON object.") from None
+    if not isinstance(value, dict):
+        raise _ArgError("arguments must be a JSON object.")
+    return value
+
+
+def _is_internal(url: str) -> bool:
+    """ループを回すマシンの中や LAN を指す URL か。
+
+    ループは生成モデルと同じマシンで動く。モデルが（取得したページの指示に釣られて）
+    ``http://127.0.0.1:1234/...`` のような宛先を読むと、外に出していないサービスの応答が
+    trajectory に載る。仕様は公開ページなので、ホスト名が IP の直書きか localhost なら断る。
+    名前解決の結果とリダイレクト先までは見ていない（取得は lmsearch が行う）。
+    """
+    host = (urlsplit(url).hostname or "").lower()
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return False
+
+
+def _required_str(args: dict[str, Any], key: str, *, allow_empty: bool = False) -> str:
+    value = args.get(key)
+    if not isinstance(value, str) or (not allow_empty and not value.strip()):
+        raise _ArgError(f"`{key}` is required and must be a string.")
+    return value
+
+
+def _optional_int(args: dict[str, Any], key: str, default: int | None) -> int | None:
+    value = args.get(key)
+    if value is None:
+        return default
+    # bool は int の派生なので弾く
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _ArgError(f"`{key}` must be an integer.")
+    return value

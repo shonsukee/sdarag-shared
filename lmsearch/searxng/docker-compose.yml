@@ -1,0 +1,13 @@
+# ローカル検索基盤。API キー不要・レート制限なしで一番おすすめ。
+#   cd searxng && docker compose up -d
+services:
+  searxng:
+    image: docker.io/searxng/searxng:latest
+    container_name: searxng
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./config:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8080/
+    restart: unless-stopped

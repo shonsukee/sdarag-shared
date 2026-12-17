@@ -1,0 +1,11 @@
+# pyproject.toml と同内容。pip だけで立てたい場合のため。
+fastapi>=0.110
+uvicorn[standard]>=0.27
+httpx>=0.27
+trafilatura>=1.8
+
+# --- 任意 ---------------------------------------------------------------
+# LMSEARCH_PROVIDER=ddg を使う場合のみ
+# ddgs>=6.0
+# tests/test_links.py を走らせる場合のみ
+# pytest>=7.4

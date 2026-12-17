@@ -1,0 +1,12 @@
+# 初回起動で ./config/settings.yml が生成されるので、以下を反映して再起動すること。
+# JSON 形式を有効にしないと API から使えない(既定では html のみ)。
+search:
+  formats:
+    - html
+    - json
+  default_lang: "ja"
+
+server:
+  # 生成された secret_key はそのまま使う
+  limiter: false          # ローカル専用なのでレート制限は切る
+  bind_address: "0.0.0.0"
