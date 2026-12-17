@@ -2,13 +2,13 @@
 
     sdarag agent-server                                   # 127.0.0.1:8001（このマシンからだけ）
     SDARAG_AGENT_TOKEN=... sdarag agent-server --host 0.0.0.0   # LAN に出す。トークンが要る
-    python -m sdarag.agent.server --host 0.0.0.0          # sdarag の CLI が無い共有リポジトリから
+    python -m agent.server --host 0.0.0.0          # sdarag の CLI が無い共有リポジトリから
 
 - ``GET /healthz`` の ``shared`` は、共有リポジトリ（``tools/export_shared.py`` が書き出したもの）
   から起動したときの版。依頼側の preflight が自分の版と比べる。元のリポジトリから起動すると ``null``
 
 - ``POST /v1/agent/fix`` （別名 ``/fix``）: プロンプトと対象コードを受け取り、submit か上限まで
-  ループを回して結果を返す。形は ``sdarag.agent.remote`` を参照
+  ループを回して結果を返す。形は ``agent.remote`` を参照
 - ``GET /v1/agent/auth``: トークンが合っているかだけを返す（preflight 用）
 - ``GET /healthz``: 起動確認（トークン不要）
 
@@ -34,12 +34,12 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from sdarag.agent.code import CodeBuffer
-from sdarag.agent.loop import AgentTimeout, TurnClient, run_agent
-from sdarag.agent.remote import FIX_PATH, apply_generation, limits_from_payload, result_to_payload
-from sdarag.agent.tools import ToolBox, WebBackend
-from sdarag.config import AgentConfig, ChatConfig
-from sdarag.llm.chat import ChatClient
+from agent.code import CodeBuffer
+from agent.loop import AgentTimeout, TurnClient, run_agent
+from agent.remote import FIX_PATH, apply_generation, limits_from_payload, result_to_payload
+from agent.tools import ToolBox, WebBackend
+from agent.config import AgentConfig, ChatConfig
+from agent.chat import ChatClient
 
 
 #: system・user・code を合わせた字数の上限。窓 60,000 字のコードと全リンクを入れても 1 桁以上の余裕がある
@@ -100,7 +100,7 @@ def create_app(
         raise RuntimeError("agent-server needs FastAPI in this venv: pip install -e ../lmsearch") from exc
 
     if web is None:
-        from sdarag.agent.web import LmsearchWeb
+        from agent.web import LmsearchWeb
 
         web = LmsearchWeb()
     config = base_config or ChatConfig()
@@ -165,7 +165,7 @@ def serve(host: str, port: int, token: str = "") -> None:
     if not token and not is_loopback(host):
         raise ValueError(
             f"agent-server を {host} で待ち受けるには共有トークンが要る。"
-            "このマシンと依頼側（lab-pc）の sdarag/.env に同じ SDARAG_AGENT_TOKEN を入れる。"
+            "このマシンと依頼側（lab-pc）の .env に同じ SDARAG_AGENT_TOKEN を入れる。"
             "無いままだと、LAN の誰でも生成・web 検索・ページ取得を回せる"
         )
     try:
@@ -177,7 +177,7 @@ def serve(host: str, port: int, token: str = "") -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """``sdarag agent-server`` と同じ。sdarag の CLI（検索・グラフ）を持たない共有リポジトリから起動する入口。"""
-    parser = argparse.ArgumentParser(prog="python -m sdarag.agent.server", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="python -m agent.server", description=__doc__.splitlines()[0])
     parser.add_argument("--host", default=os.environ.get("SDARAG_AGENT_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("SDARAG_AGENT_PORT", "8001")))
     args = parser.parse_args(argv)

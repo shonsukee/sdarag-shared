@@ -1,7 +1,7 @@
 """bl_agent のループを別マシン（Mac Studio）で回すときの、やり取りの形とクライアント。
 
 実験を回すマシン（lab-pc）はプロンプトと対象コードを送って待つだけ。生成・ツールの実行
-（検索・ページ取得・コード編集）はすべてサーバ側（``sdarag.agent.server``）で行う。
+（検索・ページ取得・コード編集）はすべてサーバ側（``agent.server``）で行う。
 
 ```
 lab-pc: sdarag experiment ──POST /v1/agent/fix──▶ Mac Studio: sdarag agent-server
@@ -24,10 +24,10 @@ import urllib.request
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable
 
-from sdarag.agent.loop import AgentLimits, AgentResult, AgentTimeout
-from sdarag.config import ChatConfig
-from sdarag.llm.tokens import count_tokens, tokenizer_spec
-from sdarag.models import Usage
+from agent.loop import AgentLimits, AgentResult, AgentTimeout
+from agent.config import ChatConfig
+from agent.tokens import count_tokens, tokenizer_spec
+from agent.models import Usage
 
 FIX_PATH = "/v1/agent/fix"
 

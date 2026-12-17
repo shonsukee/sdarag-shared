@@ -22,9 +22,9 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
-from sdarag.config import ChatConfig
-from sdarag.llm.tokens import count_tokens, tokenizer_spec
-from sdarag.models import GenerationResult, Usage
+from agent.config import ChatConfig
+from agent.tokens import count_tokens, tokenizer_spec
+from agent.models import GenerationResult, Usage
 
 
 class ChatError(RuntimeError):

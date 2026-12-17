@@ -18,10 +18,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
-from sdarag.agent.tools import TOOL_SPECS, ToolBox
-from sdarag.llm.chat import ChatTurn
-from sdarag.methods.base import RunTimeout
-from sdarag.models import Usage
+from agent.tools import TOOL_SPECS, ToolBox
+from agent.chat import ChatTurn
+from agent.errors import RunTimeout
+from agent.models import Usage
 
 #: ツールを呼ばずに本文だけ返したときに 1 回だけ送る催促。
 NUDGE = (

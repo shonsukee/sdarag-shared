@@ -14,7 +14,7 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any
 
-from sdarag.agent.tools import FetchedPage, SearchHit
+from agent.tools import FetchedPage, SearchHit
 
 
 class WebUnavailable(RuntimeError):

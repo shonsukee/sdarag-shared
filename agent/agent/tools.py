@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
-from sdarag.agent.code import CodeBuffer
+from agent.code import CodeBuffer
 
 #: fetch_url が 1 回で返す本文の字数（plan B-3）。
 PAGE_CHARS = 8_000
