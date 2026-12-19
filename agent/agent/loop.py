@@ -6,8 +6,8 @@
 - ``max_turns``: submit せず上限に達した。その時点のコードを出す（打ち切りも採点する、12-07）
 - ``no_tool_call``: ツールを呼ばず本文だけを返し、1 回促しても同じだった
 
-上限時間を超えたら ``AgentTimeout`` を投げる。他手法の打ち切り（20 分）と同じく、
-採点せず ``skip`` として数える側に回すため、コードは返さない。
+上限時間を超えたら ``AgentTimeout`` を投げる。通信の失敗と同じくやり直しに回すので、
+コードは返さない。
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ NUDGE = (
     "and call submit when the code is fixed."
 )
 
-#: 省略してよいツール結果。編集の成否と submit は短いので残す。
-_ELIDABLE = ("fetch_url", "web_search", "view_code")
+#: 省略してよいツール結果。編集の成否と submit は短いので残す。省略しても ``view_record`` で読み直せる。
+_ELIDABLE = ("fetch_url", "web_search", "view_code", "view_record")
 
 
 class AgentTimeout(RunTimeout):
@@ -72,12 +72,10 @@ class AgentResult:
     reasoning: str
     answer_tokens: int | None
     reasoning_tokens: int | None
-    #: 問い合わせを投げてから回答が返るまで。全ターンの生成と、ツールの実行（検索・ページ取得）を含む。
-    #: 別マシンで回したとき（``agent.remote``）は、依頼側で測った往復の時間（通信も含む）。
-    #: 失敗した生成の試行とやり直しまでの待ち（``retry_wait_sec``）、サーバで先行の試行を待った時間は
-    #: 含めない。ほかの手法の ``latency_sec``（成功した 1 回だけ）と同じ扱いにするため。
+    #: 比べる時間。全ターンで生成モデルの応答を待った時間の合計（成功した試行だけ）。
+    #: 時間は LLM の生成だけを比べ、検索・ページ取得などの手法の時間は入れない（2026-12-19 第一著者）。
     latency_sec: float
-    #: そのうち生成モデルの応答を待った時間の合計（成功した試行だけ）。
+    #: ``latency_sec`` と同じ値。古い記録と同じ名前で読めるように残す。
     llm_latency_sec: float
     retries: int
     model: str
@@ -89,6 +87,9 @@ class AgentResult:
     elapsed_sec: float = 0.0
     #: 各ターンで、失敗した生成の試行とやり直しまでの待ちに使った時間の合計。
     retry_wait_sec: float = 0.0
+    #: 問い合わせから回答までの時間（ツール・通信を含み、やり直しと順番待ちは引く）。参考に残す。
+    #: ``wall_sec − latency_sec`` がツール（検索・ページ取得・コード編集）と通信の時間。
+    wall_sec: float = 0.0
 
 
 def run_agent(
@@ -103,8 +104,8 @@ def run_agent(
     started = clock()
     sent: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     log: list[dict[str, Any]] = copy.deepcopy(sent)
-    #: sent の添字 → 省略時の見出し。省略済みは消す。
-    labels: dict[int, str] = {}
+    #: sent の添字 → (省略時の見出し, 読み直す番号)。省略済みは消す。
+    labels: dict[int, tuple[str, int]] = {}
     totals = _Totals()
     finish = "max_turns"
     references: tuple[str, ...] = ()
@@ -134,11 +135,15 @@ def run_agent(
             continue
 
         done = False
-        for call in turn.tool_calls:
+        for position, call in enumerate(turn.tool_calls, 1):
             result = toolbox.run(call.name, call.arguments)
-            reply = {"role": "tool", "tool_call_id": call.id, "content": result.content}
+            content = result.content
+            if position == len(turn.tool_calls):
+                # 残りの手数を見せる。上限で打ち切られる前に見直しと submit を済ませられるように
+                content += f"\n\n[turn {turns} of {limits.max_turns}; {limits.max_turns - turns} left]"
+            reply = {"role": "tool", "tool_call_id": call.id, "content": content}
             if call.name in _ELIDABLE and result.label and not result.error:
-                labels[len(sent)] = result.label
+                labels[len(sent)] = (result.label, result.record)
             sent.append(reply)
             log.append(dict(reply))
             if result.finished:
@@ -168,13 +173,14 @@ def run_agent(
         reasoning="\n\n".join(totals.reasoning),
         answer_tokens=totals.answer_tokens,
         reasoning_tokens=totals.reasoning_tokens,
-        latency_sec=max(0.0, elapsed - totals.retry_wait),
+        latency_sec=totals.latency,
         llm_latency_sec=totals.latency,
         retries=totals.retries,
         model=totals.model,
         messages=tuple(log),
         elapsed_sec=elapsed,
         retry_wait_sec=totals.retry_wait,
+        wall_sec=max(0.0, elapsed - totals.retry_wait),
     )
 
 
@@ -187,7 +193,7 @@ def _size(messages: list[dict[str, Any]]) -> int:
     return total
 
 
-def _elide(sent: list[dict[str, Any]], labels: dict[int, str], limits: AgentLimits) -> int:
+def _elide(sent: list[dict[str, Any]], labels: dict[int, tuple[str, int]], limits: AgentLimits) -> int:
     """履歴が大きすぎれば、古いツール結果から本文を見出しに置き換える。置き換えた数を返す。
 
     直近 ``keep_recent`` 件と、system・user（対象コード）は残す。
@@ -203,7 +209,12 @@ def _elide(sent: list[dict[str, Any]], labels: dict[int, str], limits: AgentLimi
             break
         if index in protected:
             continue
-        sent[index] = {**sent[index], "content": f"(elided to save context: {labels.pop(index)}; call the tool again if needed)"}
+        label, record = labels.pop(index)
+        sent[index] = {
+            **sent[index],
+            "content": f"(record {record}, shortened to save context: {label}. "
+            f"Call view_record with record={record} to see it again.)",
+        }
         count += 1
     return count
 

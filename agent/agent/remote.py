@@ -227,14 +227,15 @@ class RemoteAgent:
             reasoning=str(data.get("reasoning") or ""),
             answer_tokens=answer if answer is not None else _count_from_messages(messages, "content"),
             reasoning_tokens=reasoning if reasoning is not None else _count_from_messages(messages, "reasoning"),
-            latency_sec=max(0.0, roundtrip - queued - retry_wait),
+            # 比べるのは生成モデルを待った時間だけ。往復と内訳は remote と wall_sec に残す
+            latency_sec=float(data.get("llm_latency_sec") or 0.0),
             llm_latency_sec=float(data.get("llm_latency_sec") or 0.0),
             retries=int(data.get("retries") or 0),
             model=str(data.get("model") or ""),
             messages=tuple(messages),
             remote={
                 "url": url,
-                # 依頼側で測った往復そのもの。latency_sec = 往復 − 順番待ち − やり直し
+                # 依頼側で測った往復そのもの。wall_sec = 往復 − 順番待ち − やり直し
                 "roundtrip_sec": round(roundtrip, 3),
                 # サーバ内でループにかかった時間（やり直しを含む）。往復との差が通信と順番待ち
                 "loop_sec": round(float(data.get("loop_sec") or 0.0), 3),
@@ -243,4 +244,5 @@ class RemoteAgent:
             },
             elapsed_sec=roundtrip,
             retry_wait_sec=retry_wait,
+            wall_sec=max(0.0, roundtrip - queued - retry_wait),
         )

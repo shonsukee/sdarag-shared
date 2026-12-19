@@ -1,12 +1,15 @@
-# 初回起動で ./config/settings.yml が生成されるので、以下を反映して再起動すること。
-# JSON 形式を有効にしないと API から使えない(既定では html のみ)。
+# config/settings.yml の雛形。今の SearXNG のイメージは起動しても config/settings.yml を作らないことがあり、
+# そのときは組み込みの既定（html だけ）で動いて format=json が 403 になる（2026-12-19 Mac Studio）。
+# 次のように作って docker compose restart する。secret_key は作るときの乱数（外に出さない）:
+#   sed "s/CHANGE_ME/$(openssl rand -hex 32)/" settings-snippet.yml > config/settings.yml
+# 既に config/settings.yml があるなら、そのファイルの search.formats に json を、server に limiter: false を足す
+# （このファイルを末尾に足すと search: と server: が 2 回出て、後のほうで丸ごと置き換わる）。
+# 検索の言語は lmsearch が毎回 language で送るので、default_lang は書かない。
+use_default_settings: true
+server:
+  secret_key: "CHANGE_ME"
+  limiter: false          # ローカル専用なのでレート制限は切る
 search:
   formats:
     - html
     - json
-  default_lang: "ja"
-
-server:
-  # 生成された secret_key はそのまま使う
-  limiter: false          # ローカル専用なのでレート制限は切る
-  bind_address: "0.0.0.0"

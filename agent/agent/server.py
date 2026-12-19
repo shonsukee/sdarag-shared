@@ -1,7 +1,8 @@
 """bl_agent のループを回すサーバ。生成モデル（LM Studio）と同じマシンで動かす。
 
     sdarag agent-server                                   # 127.0.0.1:8001（このマシンからだけ）
-    SDARAG_AGENT_TOKEN=... sdarag agent-server --host 0.0.0.0   # LAN に出す。トークンが要る
+    sdarag agent-server --host 0.0.0.0                    # LAN に出す（研究室の誰でも使える）
+    SDARAG_AGENT_TOKEN=... sdarag agent-server --host 0.0.0.0   # 使う人を限るときだけトークンを付ける
     python -m agent.server --host 0.0.0.0          # sdarag の CLI が無い共有リポジトリから
 
 - ``GET /healthz`` の ``shared`` は、共有リポジトリ（``tools/export_shared.py`` が書き出したもの）
@@ -12,8 +13,9 @@
 - ``GET /v1/agent/auth``: トークンが合っているかだけを返す（preflight 用）
 - ``GET /healthz``: 起動確認（トークン不要）
 
-``/fix`` は届いた指示で生成・web 検索・ページ取得を回す。LAN に出すなら、依頼側と同じ
-``SDARAG_AGENT_TOKEN`` を持たせる。持たせずに loopback 以外で待ち受けようとすると起動しない。
+``/fix`` は届いた指示で生成・web 検索・ページ取得を回す。研究室の LAN では誰でも使えるように
+トークンなしで待ち受ける（2026-12-19 第一著者）。使う人を限りたくなったら、依頼側と同じ
+``SDARAG_AGENT_TOKEN`` を両方に持たせる。持たせたときだけ ``Authorization: Bearer`` を確かめる。
 
 LM Studio は同時に 1 件しか受けられないので、試行は 1 件ずつ順に回す。後から来た試行は
 前の試行が終わるまで待ち、待った時間を ``queued_sec`` で返す（依頼側が往復の時間から引く）。
@@ -121,6 +123,8 @@ def create_app(
             "busy": gate.locked(),
             "auth": bool(token),
             "shared": shared,
+            # Wayback に向ける仕様ページの数（依頼側の preflight が見る）。web が lmsearch でなければ null
+            "archive": web.archive_size() if hasattr(web, "archive_size") else None,
         }
 
     @app.get("/v1/agent/auth")
@@ -163,11 +167,7 @@ def is_loopback(host: str) -> bool:
 
 def serve(host: str, port: int, token: str = "") -> None:
     if not token and not is_loopback(host):
-        raise ValueError(
-            f"agent-server を {host} で待ち受けるには共有トークンが要る。"
-            "このマシンと依頼側（lab-pc）の .env に同じ SDARAG_AGENT_TOKEN を入れる。"
-            "無いままだと、LAN の誰でも生成・web 検索・ページ取得を回せる"
-        )
+        print(f"agent-server: {host}:{port} でトークンなしに待ち受ける（LAN の誰でも /fix を使える）")
     try:
         import uvicorn
     except ImportError as exc:  # pragma: no cover - 環境の問題

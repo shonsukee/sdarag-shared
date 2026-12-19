@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bl_agent のループを回す agent-server を起動する。生成モデル（LM Studio）と同じマシンで、リポジトリの直下から。
 #
-#   tools/agent_server.sh          # 0.0.0.0:8001。.env の SDARAG_AGENT_TOKEN が要る（無いと起動しない）
+#   tools/agent_server.sh          # 0.0.0.0:8001。研究室の LAN の誰でも使える（.env に SDARAG_AGENT_TOKEN を書いたときだけ確かめる）
 #
 # このリポジトリでも、Mac Studio が使う共有リポジトリ（tools/export_shared.py が書き出したもの）でも
 # 同じに動く。共有リポジトリでは agent/（パッケージ agent）、このリポジトリでは sdarag/（sdarag.agent）を使う。

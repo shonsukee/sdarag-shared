@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 def _bool(name: str, default: bool) -> bool:
@@ -18,6 +19,21 @@ def _int(name: str, default: int) -> int:
 
 def _str(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
+
+
+def _archive_map() -> str:
+    """Wayback の固定スナップショットの一覧（``spec_archive.json``）の場所。
+
+    ``LMSEARCH_ARCHIVE_MAP`` があればそれ（空にすると使わない）。無ければ、共有リポジトリでの置き場所
+    （``lmsearch/spec_archive.json``）、元のリポジトリでの置き場所（``dsls/dataset/spec_archive.json``）の順に探す。
+    """
+    if "LMSEARCH_ARCHIVE_MAP" in os.environ:
+        return os.environ["LMSEARCH_ARCHIVE_MAP"].strip()
+    here = Path(__file__).resolve().parents[1]  # lmsearch/
+    for candidate in (here / "spec_archive.json", here.parent / "dsls" / "dataset" / "spec_archive.json"):
+        if candidate.is_file():
+            return str(candidate)
+    return ""
 
 
 @dataclass
@@ -74,6 +90,16 @@ class Settings:
     cache_path: str = field(default_factory=lambda: _str(
         "LMSEARCH_CACHE", os.path.expanduser("~/.cache/lmsearch/pages.sqlite")))
     cache_ttl: int = field(default_factory=lambda: _int("LMSEARCH_CACHE_TTL", 3600))
+    # 無くなった仕様ページ（dev.fitbit.com は Google Health のトップへ転送される）を、
+    # Wayback Machine の固定スナップショットから取る。一覧は dsls の索引と同じもの
+    archive_map: str = field(default_factory=_archive_map)
+    # Wayback は元のサイトより遅く、1 分に 15 件ほどを超えると 429 を返す。同時に取る数を絞り、
+    # 取り始めの間を空け、503・429 は待って取り直す（待ちは 1 回ごとに倍）
+    archive_concurrency: int = field(default_factory=lambda: _int("LMSEARCH_ARCHIVE_CONCURRENCY", 2))
+    archive_interval: float = field(default_factory=lambda: float(_str("LMSEARCH_ARCHIVE_INTERVAL", "4")))
+    archive_timeout: int = field(default_factory=lambda: _int("LMSEARCH_ARCHIVE_TIMEOUT", 60))
+    archive_attempts: int = field(default_factory=lambda: _int("LMSEARCH_ARCHIVE_ATTEMPTS", 6))
+    archive_wait: float = field(default_factory=lambda: float(_int("LMSEARCH_ARCHIVE_WAIT", 10)))
 
     # ---- ランキング / コンテキスト ---------------------------------------
     chunk_chars: int = field(default_factory=lambda: _int("LMSEARCH_CHUNK_CHARS", 900))

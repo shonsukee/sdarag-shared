@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, AsyncIterator
@@ -148,6 +149,18 @@ def _extract_json(text: str) -> dict[str, Any] | None:
     return None
 
 
+#: 回答の生成時間を測る時計。テストで差し替える。
+_clock = time.monotonic
+
+
+def _queue_wait_sec(header: str | None) -> float:
+    """lmqueue の ``X-Queue-Wait-Ms``（並んだミリ秒）を秒に。無い・読めないなら 0。"""
+    try:
+        return max(0.0, float(header or 0) / 1000.0)
+    except ValueError:
+        return 0.0
+
+
 def _last_user(messages: list[dict]) -> tuple[int, str]:
     for i in range(len(messages) - 1, -1, -1):
         if messages[i].get("role") == "user":
@@ -188,9 +201,12 @@ class Orchestrator:
 
     async def _stream(self, messages, model, temperature=0.4,
                       sampling: dict[str, Any] | None = None) -> AsyncIterator[str | dict]:
-        """本文の断片（str）を順に yield し、最後に上流の usage / finish_reason（dict）を yield する。
+        """本文の断片（str）を順に yield し、最後に上流の usage / finish_reason / answer_sec（dict）を yield する。
 
-        usage と finish_reason は bl_web のトークン数と打ち切りの記録に使う。上流が返さなければ dict は出さない。
+        usage と finish_reason は bl_web のトークン数と打ち切りの記録に使う。上流が返さなければ dict に入れない。
+        answer_sec は回答の生成を上流に頼んでから読み終えるまで。ページの取得や選抜は入れない
+        （比べる時間は LLM の生成だけ。手法の時間は比べない、2026-12-19 第一著者）。
+        前段の待ち行列（lmqueue）が ``X-Queue-Wait-Ms`` を返したら、並んだ時間は引く。
         """
         body = {"model": model, "messages": messages,
                 "temperature": temperature, "stream": True,
@@ -201,8 +217,10 @@ class Orchestrator:
         if sampling:
             body.update(sampling)
         meta: dict[str, Any] = {}
+        started = _clock()
         async with self.lm.stream("POST", "/chat/completions", json=body) as resp:
             resp.raise_for_status()
+            queued = _queue_wait_sec(resp.headers.get("x-queue-wait-ms"))
             async for line in resp.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -221,8 +239,8 @@ class Orchestrator:
                     piece = (ch.get("delta") or {}).get("content")
                     if piece:
                         yield piece
-        if meta:
-            yield meta
+        meta["answer_sec"] = max(0.0, _clock() - started - queued)
+        yield meta
 
     async def _answer(self, messages, model, sampling: dict[str, Any] | None) -> AsyncIterator[tuple[str, Any]]:
         async for piece in self._stream(messages, model, sampling=sampling):
@@ -233,6 +251,8 @@ class Orchestrator:
                 yield ("usage", piece["usage"])
             if "finish_reason" in piece:
                 yield ("finish", piece["finish_reason"])
+            if "answer_sec" in piece:
+                yield ("timing", {"answer_sec": piece["answer_sec"]})
 
     # -- ① プランナー -------------------------------------------------------
     async def plan(self, messages: list[dict], model: str) -> tuple[bool, list[str]]:
@@ -374,7 +394,7 @@ class Orchestrator:
     async def run(self, messages: list[dict], model: str, mode: str,
                   inject: str | None = None,
                   sampling: dict[str, Any] | None = None) -> AsyncIterator[tuple[str, Any]]:
-        """('status'|'delta'|'usage'|'finish'|'sources', payload) を順に yield する。"""
+        """('status'|'delta'|'usage'|'finish'|'timing'|'sources', payload) を順に yield する。"""
         answer_model = self.s.resolve_answer_model(model)
         planner_model = self.s.resolve_planner_model(model)
         idx, question = _last_user(messages)

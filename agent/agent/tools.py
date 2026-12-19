@@ -10,7 +10,7 @@ from __future__ import annotations
 import ipaddress
 import json
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol
 from urllib.parse import urlsplit
 
@@ -65,12 +65,19 @@ TOOL_SPECS: list[dict[str, Any]] = [
     _function(
         "fetch_url",
         f"Fetch a web page and return its main text, {PAGE_CHARS} characters per page. "
-        "The result says how many pages there are; request later pages with `page`.",
+        'The result says how many pages there are; request later pages with "page".',
         {
             "url": {"type": "string", "description": "http(s) URL to fetch."},
             "page": {"type": "integer", "description": "1-based page number. Default 1."},
         },
         ["url"],
+    ),
+    _function(
+        "view_record",
+        "Show an earlier tool result again in full. Old results of web_search, fetch_url, view_code and "
+        "view_record are shortened to one line to save context; that line gives the record number to use here.",
+        {"record": {"type": "integer", "description": "Record number shown in the shortened result."}},
+        ["record"],
     ),
     _function(
         "view_code",
@@ -83,9 +90,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
     ),
     _function(
         "replace_in_code",
-        "Replace one exact occurrence of `old` in the current code with `new`. "
-        "`old` must match exactly one place (copy it from view_code without the line-number prefix). "
-        "Nothing changes when it matches zero or several places.",
+        'Replace one exact occurrence of "old" in the current code with "new". '
+        '"old" must match exactly one place (copy it from the code without the line-number prefix). '
+        "Nothing changes when it matches zero or several places. On success the result shows the edited "
+        "lines with a few lines around them. You can edit at any time, including after a review.",
         {
             "old": {"type": "string", "description": "Exact text to replace."},
             "new": {"type": "string", "description": "Replacement text. May be empty to delete."},
@@ -94,7 +102,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
     ),
     _function(
         "submit",
-        "Finish. The current code becomes your answer. List the URLs you relied on.",
+        "Finish. When the code has changed since the last review, the first call shows the diff of all your "
+        "changes instead of finishing; check it, keep using tools if something is missing, and call submit "
+        "again to finish. The code at that moment becomes your answer. List the URLs you relied on.",
         {"references": {"type": "array", "items": {"type": "string"}, "description": "URLs you consulted."}},
         [],
     ),
@@ -109,6 +119,8 @@ class ToolResult:
     references: tuple[str, ...] = ()
     #: context を詰めるとき、本文の代わりに残す見出し（``fetch_url <url> p.N`` など）。
     label: str = ""
+    #: 本文を ``view_record`` で読み直すときの番号（1 始まり）。0 は記録していない。
+    record: int = 0
 
 
 class _ArgError(ValueError):
@@ -129,6 +141,14 @@ class ToolBox:
     errors: int = 0
     #: 同じ試行の中でページ送りしても本文が変わらないよう、取得した本文を持っておく。
     _pages: dict[str, FetchedPage] = field(default_factory=dict)
+    #: 見出しを持つツール結果の本文。履歴で 1 行に縮めても ``view_record`` で読み直せる。
+    records: list[tuple[str, str]] = field(default_factory=list)
+    #: 最後に submit で差分を見せたときのコード。これと同じなら次の submit で終える。
+    #: 何も変えていなければ見せる差分が無いので、最初の submit で終える。
+    _reviewed: str = field(default="", init=False)
+
+    def __post_init__(self) -> None:
+        self._reviewed = self.code.text
 
     def run(self, name: str, raw_args: str) -> ToolResult:
         handler = self._handlers().get(name)
@@ -142,12 +162,16 @@ class ToolBox:
                 result = ToolResult(f"Error: {exc}", error=True)
         if result.error:
             self.errors += 1
+        elif result.label and not result.record:
+            self.records.append((result.label, result.content))
+            result = replace(result, record=len(self.records))
         return result
 
     def _handlers(self) -> dict[str, Callable[[dict[str, Any]], ToolResult]]:
         return {
             "web_search": self._search,
             "fetch_url": self._fetch,
+            "view_record": self._record,
             "view_code": self._view,
             "replace_in_code": self._replace,
             "submit": self._submit,
@@ -187,6 +211,16 @@ class ToolBox:
         header = f"URL: {url}\nTitle: {fetched.title}\nPage {page}/{len(chunks)}"
         return ToolResult(f"{header}\n\n{chunks[page - 1]}", label=f"fetch_url {url} p.{page}")
 
+    def _record(self, args: dict[str, Any]) -> ToolResult:
+        number = _optional_int(args, "record", None)
+        if number is None:
+            raise _ArgError('"record" is required and must be an integer.')
+        if not 1 <= number <= len(self.records):
+            raise _ArgError(f"record {number} does not exist; there are {len(self.records)} records.")
+        label, content = self.records[number - 1]
+        # 読み直した本文も古くなれば同じ番号で縮める
+        return ToolResult(content, label=label, record=number)
+
     def _view(self, args: dict[str, Any]) -> ToolResult:
         start = _optional_int(args, "start", 1)
         end = _optional_int(args, "end", None)
@@ -203,6 +237,17 @@ class ToolBox:
         raw = args.get("references") or []
         if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
             raise _ArgError("references must be an array of URL strings.")
+        if self.code.text != self._reviewed:
+            # 変えた結果を見直させる。足りなければ続けて直せる（2026-12-19 第一著者）
+            self._reviewed = self.code.text
+            diff = self.code.diff()
+            shown = f"```diff\n{diff}\n```" if diff else "(no changes: the code is back to the input)"
+            return ToolResult(
+                "Not submitted yet. Review the changes against your list of API requests.\n"
+                f"{shown}\n"
+                "If a request still needs a change, continue with the tools. "
+                "If the changes are complete, call submit again to finish."
+            )
         return ToolResult("Submitted.", finished=True, references=tuple(raw))
 
 
@@ -236,7 +281,7 @@ def _is_internal(url: str) -> bool:
 def _required_str(args: dict[str, Any], key: str, *, allow_empty: bool = False) -> str:
     value = args.get(key)
     if not isinstance(value, str) or (not allow_empty and not value.strip()):
-        raise _ArgError(f"`{key}` is required and must be a string.")
+        raise _ArgError(f'"{key}" is required and must be a string.')
     return value
 
 
@@ -246,5 +291,5 @@ def _optional_int(args: dict[str, Any], key: str, default: int | None) -> int | 
         return default
     # bool は int の派生なので弾く
     if isinstance(value, bool) or not isinstance(value, int):
-        raise _ArgError(f"`{key}` must be an integer.")
+        raise _ArgError(f'"{key}" must be an integer.')
     return value

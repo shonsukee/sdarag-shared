@@ -4,7 +4,7 @@ from __future__ import annotations
 
 
 class RunTimeout(RuntimeError):
-    """1 試行の上限時間を超えた。ランナーは ``skip_<n>.json``（status=timeout）を残し、採点しない。
+    """1 試行の上限時間を超えた。通信の失敗と同じく結果を残さず、次に回したときにやり直す。
 
-    通信の失敗（retry で回し直す）と分けるために専用の型にする。
+    件数を通信の失敗と分けて数えるために専用の型にする。
     """

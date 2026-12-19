@@ -34,11 +34,14 @@ cd sdarag-shared
 cd agent && python3 -m venv .venv && .venv/bin/pip install -e ".[tokens]" -e ../lmsearch && cd ..
 
 # 設定。.env はコミットしない（.gitignore 済み）
-cp agent/.env.example agent/.env            # SDARAG_AGENT_TOKEN などを書く
-cp lmsearch/.env.example lmsearch/.env      # LMSEARCH_HOST=0.0.0.0 にする
+cp agent/.env.example agent/.env            # SDARAG_CHAT_BASE_URL を書く。SDARAG_TOKENIZER と SDARAG_AGENT_TOKEN は空でよい
+cp lmsearch/.env.example lmsearch/.env      # LMSEARCH_HOST=0.0.0.0、LMSEARCH_CACHE_TTL=2592000 にする
 
-# SearXNG（初回だけ、生成された config/settings.yml に settings-snippet.yml の内容を写して再起動する）
-cd lmsearch/searxng && docker compose up -d && cd ../..
+# SearXNG。初回だけ config/settings.yml を雛形から作る（無いと format=json が 403 になる）
+cd lmsearch/searxng && mkdir -p config
+[ -f config/settings.yml ] || sed "s/CHANGE_ME/$(openssl rand -hex 32)/" settings-snippet.yml > config/settings.yml
+docker compose up -d && cd ../..
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:8080/search?q=fitbit&format=json"   # 200
 ```
 
 ## 起動
@@ -48,6 +51,20 @@ tools/agent_server.sh                                   # :8001。止めるま�
 
 cd lmsearch && set -a && . ./.env && set +a && ../agent/.venv/bin/python -m lmsearch.server   # :8000
 ```
+
+## 本番の前に
+
+Fitbit の旧仕様ページ（dev.fitbit.com）は Google Health のトップへ転送されるので、bl_web・bl_agent は
+`lmsearch/spec_archive.json` に載せた Wayback Machine の固定スナップショットから取ります。Wayback は遅く、
+すぐ 429 を返すので、一覧のページを先にキャッシュへ入れておきます（121 件で数分〜数十分。止まっても
+同じコマンドで続きから入る）。
+
+```bash
+cd lmsearch && set -a && . ./.env && set +a && ../agent/.venv/bin/python -m lmsearch.fetch warm
+```
+
+最後に「121/121 件をキャッシュに入れた」と出れば OK です。キャッシュ（`~/.cache/lmsearch/pages.sqlite`）は
+agent-server とゲートウェイが共有します。`LMSEARCH_CACHE_TTL` が短いと、本番の途中で Wayback から取り直します。
 
 ## 更新
 

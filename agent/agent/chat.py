@@ -70,6 +70,10 @@ class ChatClient:
     #: ``X-LMSearch-Mode`` などはヘッダでしか受け付けられない。body に
     #: 入れても無音で無視されるので、指定手段を取り違えないこと。
     extra_headers: dict[str, str] = field(default_factory=dict)
+    #: 生成時間をゲートウェイ (lmsearch) の申告 ``lmsearch.answer_sec`` から取る（bl_web）。
+    #: 往復にはページの取得が入るが、比べるのは LLM の生成だけ（2026-12-19 第一著者）。
+    #: 申告の無い古いゲートウェイでは定義の違う時間が混ざるので、記録せずに止める。
+    gateway_timing: bool = False
 
     def complete(self, system: str, user: str) -> GenerationResult:
         messages = [
@@ -103,6 +107,9 @@ class ChatClient:
             raw = message["content"]
         except (KeyError, IndexError, TypeError) as exc:
             raise ChatError(f"Unexpected response shape from {self.config.base_url}: {data!r}") from exc
+
+        if self.gateway_timing:
+            latency = _gateway_answer_sec(data, self.config.base_url)
 
         text, inline_reasoning = split_reasoning(raw or "")
         # サーバが思考を別フィールドに分けた場合はそちらも記録する
@@ -263,6 +270,18 @@ def has_usage(data: object) -> bool:
         return int(raw.get("prompt_tokens") or 0) > 0 and int(raw.get("completion_tokens") or 0) > 0
     except (TypeError, ValueError):
         return False
+
+
+def _gateway_answer_sec(data: dict[str, Any], base_url: str) -> float:
+    """lmsearch が申告した回答の生成時間。無ければ ``ChatError``（やり直しても変わらない）。"""
+    timing = data.get("lmsearch")
+    value = timing.get("answer_sec") if isinstance(timing, dict) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value)
+    raise ChatError(
+        f"lmsearch が回答の生成時間（lmsearch.answer_sec）を返さない (url={base_url}, got={timing!r})。"
+        " 共有リポジトリを pull して lmsearch を起動し直す"
+    )
 
 
 def _parse_usage(raw: object) -> Usage:

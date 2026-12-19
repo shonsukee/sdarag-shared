@@ -2,7 +2,8 @@
 
 検索（SearXNG）・取得・本文抽出は bl_web のゲートウェイと同じ実装を使い、二重に持たない。
 取得した HTML は lmsearch の PageCache（SQLite）に入るので、同じ URL は試行間・手法間で
-同じ本文になる（TTL は ``LMSEARCH_CACHE_TTL``）。
+同じ本文になる（TTL は ``LMSEARCH_CACHE_TTL``）。無くなった仕様ページ（dev.fitbit.com）は、dsls の索引と
+同じ Wayback Machine の固定スナップショットから取る（``lmsearch.fetch.SpecArchive``）。
 
 lmsearch は sdarag の依存に入れていない（FastAPI などサーバ側の依存まで入るため）。
 bl_agent を回す venv にだけ ``pip install -e ../lmsearch`` で入れる。無ければ作る時点で止める。
@@ -42,6 +43,12 @@ class LmsearchWeb:
         # 「結果が 0 件だった」と区別できない
         results = asyncio.run(multi_search([query], self.settings, strict=True))
         return [SearchHit(title=r.title, url=r.url, snippet=r.snippet) for r in results]
+
+    def archive_size(self) -> int:
+        """Wayback に向ける仕様ページの数。0 なら dev.fitbit.com を元のまま取る。"""
+        from lmsearch.fetch import load_archive
+
+        return len(load_archive(self.settings.archive_map))
 
     def fetch(self, url: str) -> FetchedPage:
         from lmsearch.extract import extract

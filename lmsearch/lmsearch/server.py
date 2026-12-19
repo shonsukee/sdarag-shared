@@ -23,6 +23,7 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from .config import settings
+from .fetch import load_archive
 from .orchestrator import Orchestrator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -64,7 +65,10 @@ def _sources_text(sources) -> str:
 
 @app.get("/healthz")
 async def healthz():
-    return {"status": "ok", "provider": settings.provider, "mode": settings.default_mode}
+    # archive: Wayback に向ける仕様ページの数。0 なら dev.fitbit.com を元のまま取る（lab-pc の preflight が見る）
+    # timing: 非ストリームの応答に回答生成だけの時間（lmsearch.answer_sec）を載せる版か（同じく preflight が見る）
+    return {"status": "ok", "provider": settings.provider, "mode": settings.default_mode,
+            "archive": len(load_archive(settings.archive_map)), "timing": "answer_sec"}
 
 
 @app.get("/v1/models")
@@ -120,6 +124,7 @@ async def chat_completions(
         # 上流が返さなければ従来どおり 0 / stop（usage を返さない上流もある）
         usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         finish = "stop"
+        timing: dict[str, Any] = {}
         try:
             async for kind, payload in orch.run(messages, model, mode, inject, sampling=sampling):
                 if kind == "delta":
@@ -128,6 +133,8 @@ async def chat_completions(
                     usage = payload
                 elif kind == "finish":
                     finish = payload
+                elif kind == "timing":
+                    timing = payload
                 elif kind == "sources":
                     sources = payload
         except httpx.HTTPError as e:
@@ -142,6 +149,8 @@ async def chat_completions(
             "choices": [{"index": 0, "finish_reason": finish,
                          "message": {"role": "assistant", "content": content}}],
             "usage": usage,
+            # 回答の生成だけにかかった秒数。ページの取得・選抜は入れない（bl_web はこれを生成時間にする）
+            "lmsearch": timing,
         }
 
     # ------------------------------------------------------------------ ストリーム
