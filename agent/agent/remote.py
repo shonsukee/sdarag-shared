@@ -25,6 +25,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable
 
 from agent.loop import AgentLimits, AgentResult, AgentTimeout
+from agent.tools import REPO_PATTERN
 from agent.config import ChatConfig
 from agent.tokens import count_tokens, tokenizer_spec
 from agent.models import Usage
@@ -46,6 +47,10 @@ LIMIT_RANGES: dict[str, tuple[type, float, float]] = {
     "context_chars": (int, 1_000, 2_000_000),
     "keep_recent": (int, 0, 100),
 }
+
+
+#: 一度に受ける除外リポジトリの数。データセットの取得元（110 件）より十分大きく取る。
+MAX_BLOCKED_REPOS = 2_000
 
 
 class RemoteAgentError(RuntimeError):
@@ -102,6 +107,21 @@ def limits_from_payload(payload: dict[str, Any]) -> AgentLimits:
     return AgentLimits(**payload)
 
 
+def blocked_repos_from_payload(payload: Any) -> frozenset[str]:
+    """除外リポジトリの一覧を確かめて小文字の集合にする。外れていれば ``ValueError``。"""
+    if payload is None:
+        return frozenset()
+    if not isinstance(payload, list) or not all(isinstance(item, str) for item in payload):
+        raise ValueError("blocked_repos must be an array of 'owner/repo' strings")
+    if len(payload) > MAX_BLOCKED_REPOS:
+        raise ValueError(f"blocked_repos has {len(payload)} entries (limit {MAX_BLOCKED_REPOS})")
+    repos = frozenset(item.strip().lower() for item in payload)
+    bad = sorted(repo for repo in repos if not REPO_PATTERN.match(repo))
+    if bad:
+        raise ValueError(f"blocked_repos must be 'owner/repo' (got {bad[:3]!r})")
+    return repos
+
+
 def result_to_payload(result: AgentResult) -> dict[str, Any]:
     return {
         "code": result.code,
@@ -111,6 +131,7 @@ def result_to_payload(result: AgentResult) -> dict[str, Any]:
         "tool_counts": result.tool_counts,
         "searches": list(result.searches),
         "fetched_urls": list(result.fetched_urls),
+        "blocked_urls": list(result.blocked_urls),
         "tool_errors": result.tool_errors,
         "edits": result.edits,
         "elided": result.elided,
@@ -147,6 +168,9 @@ class RemoteAgent:
     timeout_sec: float = 3600.0
     #: サーバと共有するトークン（``SDARAG_AGENT_TOKEN``）。サーバが求めていなければ空でよい。
     token: str = ""
+    #: 検索・取得から外すリポジトリ（小文字の ``owner/repo``）。依頼ごとに送る。
+    #: 公開の sdarag-shared には置かない（非公開のデータセットの出どころが分かってしまう）。
+    blocked_repos: frozenset[str] = frozenset()
     clock: Callable[[], float] = field(default=time.monotonic)
 
     def run(self, system: str, user: str, code: str, limits: AgentLimits) -> AgentResult:
@@ -157,6 +181,7 @@ class RemoteAgent:
             "code": code,
             "limits": asdict(limits),
             "generation": generation_payload(self.generation),
+            "blocked_repos": sorted(self.blocked_repos),
         }).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if self.token:
@@ -186,6 +211,13 @@ class RemoteAgent:
             raise AgentTimeout(str(data.get("error") or "agent server timed out"))
         if status != "ok":
             raise RemoteAgentError(f"agent server failed (url={url}): {data.get('error')!r}")
+        applied = data.get("blocked_repos")
+        if self.blocked_repos and applied != len(self.blocked_repos):
+            # 古いサーバは知らない項目を黙って捨てる。除外せずに回した試行を残さない
+            raise RemoteAgentError(
+                f"agent server applied {applied!r} of {len(self.blocked_repos)} blocked repos (url={url}); "
+                "update sdarag-shared on the server and restart agent-server"
+            )
         try:
             return self._result(data, roundtrip, url)
         except (KeyError, TypeError, ValueError) as exc:
@@ -216,6 +248,7 @@ class RemoteAgent:
             tool_counts=dict(data.get("tool_counts") or {}),
             searches=tuple(data.get("searches") or ()),
             fetched_urls=tuple(data.get("fetched_urls") or ()),
+            blocked_urls=tuple(data.get("blocked_urls") or ()),
             tool_errors=int(data.get("tool_errors") or 0),
             edits=int(data.get("edits") or 0),
             elided=int(data.get("elided") or 0),

@@ -83,6 +83,8 @@ class AgentResult:
     messages: tuple[dict[str, Any], ...] = field(default_factory=tuple)
     #: 別マシンで回したときの接続先と、サーバ内の内訳。手元で回したら空。
     remote: dict[str, Any] = field(default_factory=dict)
+    #: 元リポジトリとして外した URL（検索結果から落としたもの・取得を断ったもの）。
+    blocked_urls: tuple[str, ...] = ()
     #: 何も引かない経過時間。手元ならループの始めから終わり、別マシンなら依頼側で測った往復。
     elapsed_sec: float = 0.0
     #: 各ターンで、失敗した生成の試行とやり直しまでの待ちに使った時間の合計。
@@ -162,6 +164,7 @@ def run_agent(
         tool_counts=dict(toolbox.calls),
         searches=tuple(toolbox.searches),
         fetched_urls=tuple(toolbox.fetched_urls),
+        blocked_urls=tuple(toolbox.blocked_urls),
         tool_errors=toolbox.errors,
         edits=toolbox.code.edits,
         elided=totals.elided,

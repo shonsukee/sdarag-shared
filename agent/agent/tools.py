@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from agent.code import CodeBuffer
 
@@ -139,6 +140,11 @@ class ToolBox:
     searches: list[str] = field(default_factory=list)
     fetched_urls: list[str] = field(default_factory=list)
     errors: int = 0
+    #: 検索・取得から外すリポジトリ（小文字の ``owner/repo``）。データセットのコードの取得元。
+    #: 後続コミットに正解の修正が載っていることがあり、開けば仕様を調べずに写せてしまう。
+    blocked_repos: frozenset[str] = frozenset()
+    #: 外した URL（検索結果から落としたもの・取得を断ったもの）。試行の記録に残す。
+    blocked_urls: list[str] = field(default_factory=list)
     #: 同じ試行の中でページ送りしても本文が変わらないよう、取得した本文を持っておく。
     _pages: dict[str, FetchedPage] = field(default_factory=dict)
     #: 見出しを持つツール結果の本文。履歴で 1 行に縮めても ``view_record`` で読み直せる。
@@ -181,10 +187,18 @@ class ToolBox:
         query = _required_str(args, "query")
         self.searches.append(query)
         try:
-            hits = self.web.search(query)[: self.search_results]
+            found = self.web.search(query)
         except Exception as exc:  # noqa: BLE001 - 検索基盤の失敗を「結果なし」と区別して数える
             # ループは別マシンで回るので、サーバの警告は実験側から見えない。tool_errors に残す
             return ToolResult(f"Error: web search failed: {type(exc).__name__}: {exc}", error=True)
+        # 外したぶんを詰めてから件数で切る。除外の有無で見える件数が変わらないように
+        hits = []
+        for hit in found:
+            if self._blocked(hit.url):
+                self.blocked_urls.append(hit.url)
+            else:
+                hits.append(hit)
+        hits = hits[: self.search_results]
         if not hits:
             return ToolResult(f"No results for {query!r}.", label=f"web_search {query}")
         lines = [f"{i}. {hit.title}\n   {hit.url}\n   {hit.snippet}" for i, hit in enumerate(hits, 1)]
@@ -197,6 +211,12 @@ class ToolBox:
         if _is_internal(url):
             raise _ArgError(f"url must be a public address (got {url!r}).")
         page = _optional_int(args, "page", 1)
+        if self._blocked(url):
+            # 出どころだとは言わない。言えばどのリポジトリのコードかをモデルに教えてしまう
+            self.blocked_urls.append(url)
+            return ToolResult(
+                f"Error: {url} cannot be opened in this task. Use the API specification pages.", error=True
+            )
         self.fetched_urls.append(url)
         fetched = self._pages.get(url)
         if fetched is None:
@@ -210,6 +230,9 @@ class ToolBox:
             return ToolResult(f"Error: page {page} is out of range; {url} has {len(chunks)} pages.", error=True)
         header = f"URL: {url}\nTitle: {fetched.title}\nPage {page}/{len(chunks)}"
         return ToolResult(f"{header}\n\n{chunks[page - 1]}", label=f"fetch_url {url} p.{page}")
+
+    def _blocked(self, url: str) -> bool:
+        return bool(self.blocked_repos) and repo_of(url) in self.blocked_repos
 
     def _record(self, args: dict[str, Any]) -> ToolResult:
         number = _optional_int(args, "record", None)
@@ -276,6 +299,48 @@ def _is_internal(url: str) -> bool:
         return not ipaddress.ip_address(host).is_global
     except ValueError:
         return False
+
+
+#: ``/<owner>/<repo>`` をパスの先頭に持つ GitHub のホスト。
+_GITHUB_HOSTS = frozenset({"github.com", "www.github.com", "codeload.github.com", "raw.githubusercontent.com"})
+#: ``web.archive.org/web/<時刻><フラグ>/<元の URL>``。フラグは ``id_`` など。
+_WAYBACK_PATH = re.compile(r"^/web/[0-9*]+[a-z_]*/(?P<inner>.+)$")
+#: ``owner/repo`` の形。GitHub の名前に使える字だけ。
+REPO_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*/[a-z0-9._-]+$")
+
+
+def repo_of(url: str) -> str:
+    """GitHub 上のリポジトリを指す URL なら小文字の ``owner/repo``、それ以外は空文字。
+
+    ``github.com`` / ``raw.githubusercontent.com`` / ``codeload.github.com`` の ``/owner/repo/...``、
+    ``api.github.com`` の ``/repos/owner/repo/...``、それらを包んだ Wayback の URL を見る。
+    """
+    for _ in range(3):  # Wayback の入れ子は高々数段
+        parts = urlsplit(url.strip())
+        host = (parts.hostname or "").lower()
+        if host == "web.archive.org":
+            match = _WAYBACK_PATH.match(parts.path)
+            if match is None:
+                return ""
+            inner = unquote(match.group("inner"))
+            if parts.query:
+                inner = f"{inner}?{parts.query}"
+            url = inner if "://" in inner else f"https://{inner}"
+            continue
+        segments = [s for s in unquote(parts.path).split("/") if s]
+        if host == "api.github.com":
+            if len(segments) < 3 or segments[0] != "repos":
+                return ""
+            segments = segments[1:]
+        elif host not in _GITHUB_HOSTS:
+            return ""
+        if len(segments) < 2:
+            return ""
+        repo = segments[1].lower()
+        if repo.endswith(".git"):
+            repo = repo[:-4]
+        return f"{segments[0].lower()}/{repo}"
+    return ""
 
 
 def _required_str(args: dict[str, Any], key: str, *, allow_empty: bool = False) -> str:

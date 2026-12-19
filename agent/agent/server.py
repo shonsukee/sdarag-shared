@@ -38,7 +38,13 @@ from typing import Any, Callable
 
 from agent.code import CodeBuffer
 from agent.loop import AgentTimeout, TurnClient, run_agent
-from agent.remote import FIX_PATH, apply_generation, limits_from_payload, result_to_payload
+from agent.remote import (
+    FIX_PATH,
+    apply_generation,
+    blocked_repos_from_payload,
+    limits_from_payload,
+    result_to_payload,
+)
 from agent.tools import ToolBox, WebBackend
 from agent.config import AgentConfig, ChatConfig
 from agent.chat import ChatClient
@@ -79,14 +85,16 @@ def run_fix(
     except TypeError as exc:
         raise ValueError(f"invalid limits: {exc}") from exc
     config = apply_generation(base_config, payload.get("generation") or {})
+    blocked = blocked_repos_from_payload(payload.get("blocked_repos"))
 
-    toolbox = ToolBox(code=CodeBuffer(payload["code"]), web=web)
+    toolbox = ToolBox(code=CodeBuffer(payload["code"]), web=web, blocked_repos=blocked)
     try:
         result = run_agent(client_factory(config), payload["system"], payload["user"], toolbox, limits, clock=clock)
     except AgentTimeout as exc:
         # 上限時間は失敗ではなく「打ち切り」。依頼側が skip として記録する
         return {"status": "timeout", "error": str(exc)}
-    return {"status": "ok", **result_to_payload(result)}
+    # 受けた除外の数を返す。依頼側はこれで、除外が効いたサーバだったかを確かめる
+    return {"status": "ok", **result_to_payload(result), "blocked_repos": len(blocked)}
 
 
 def create_app(
