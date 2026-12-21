@@ -43,6 +43,7 @@ GENERATION_KEYS = (
 #: その 1 件が占有し続け、後ろの試行が全部待たされる。
 LIMIT_RANGES: dict[str, tuple[type, float, float]] = {
     "max_turns": (int, 1, 100),
+    "max_lookups": (int, 0, 1000),
     "time_limit_sec": (float, 1.0, 3600.0),
     "context_chars": (int, 1_000, 2_000_000),
     "keep_recent": (int, 0, 100),

@@ -112,6 +112,10 @@ TOOL_SPECS: list[dict[str, Any]] = [
 ]
 
 
+#: 回数の上限（``max_lookups``）を共有するツール。
+LOOKUP_TOOLS = ("fetch_url", "web_search")
+
+
 @dataclass(frozen=True)
 class ToolResult:
     content: str
@@ -145,6 +149,8 @@ class ToolBox:
     blocked_repos: frozenset[str] = frozenset()
     #: 外した URL（検索結果から落としたもの・取得を断ったもの）。試行の記録に残す。
     blocked_urls: list[str] = field(default_factory=list)
+    #: fetch_url と web_search を合わせた回数の上限。0 なら上限なし。ループが ``AgentLimits`` から入れる。
+    max_lookups: int = 0
     #: 同じ試行の中でページ送りしても本文が変わらないよう、取得した本文を持っておく。
     _pages: dict[str, FetchedPage] = field(default_factory=dict)
     #: 見出しを持つツール結果の本文。履歴で 1 行に縮めても ``view_record`` で読み直せる。
@@ -156,10 +162,21 @@ class ToolBox:
     def __post_init__(self) -> None:
         self._reviewed = self.code.text
 
+    def lookups_left(self) -> int:
+        used = sum(self.calls[name] for name in LOOKUP_TOOLS)
+        return max(0, self.max_lookups - used)
+
     def run(self, name: str, raw_args: str) -> ToolResult:
         handler = self._handlers().get(name)
         if handler is None:
             result = ToolResult(f"Error: Unknown tool {name!r}. Available: {', '.join(self._handlers())}.", error=True)
+        elif name in LOOKUP_TOOLS and self.max_lookups and not self.lookups_left():
+            # 回数に数えない。調べ直せないことだけを返し、残りのターンは編集と見直しに使わせる
+            result = ToolResult(
+                f"Error: no lookups left. fetch_url and web_search allow {self.max_lookups} calls in total. "
+                "Earlier results can be reopened with view_record.",
+                error=True,
+            )
         else:
             self.calls[name] += 1
             try:

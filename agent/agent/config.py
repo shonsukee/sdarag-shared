@@ -107,8 +107,10 @@ class AgentConfig:
         default_factory=lambda: Path(_env("BL_AGENT_SKILLS_DIR", "~/.agents/skills")).expanduser()
     )
     skill: str = field(default_factory=lambda: _env("BL_AGENT_SKILL", "rest-api-migration"))
-    #: 仮置き。試走のターン数を見て決める（Q-B3）。
-    max_turns: int = field(default_factory=lambda: _env_int("BL_AGENT_MAX_TURNS", 30))
+    #: 試走で 30 ターンを調べものに使い切ったので 50 にした（2026-12-21 第一著者）。
+    max_turns: int = field(default_factory=lambda: _env_int("BL_AGENT_MAX_TURNS", 50))
+    #: fetch_url と web_search を合わせた回数の上限（ターン上限の 6 割、2026-12-21 第一著者）。0 なら上限なし。
+    max_lookups: int = field(default_factory=lambda: _env_int("BL_AGENT_MAX_LOOKUPS", 30))
     #: 他手法の実質の上限（20 分、scoring.md）にそろえる。
     time_limit_sec: float = field(default_factory=lambda: _env_float("BL_AGENT_TIME_LIMIT", 1200.0))
     context_chars: int = field(default_factory=lambda: _env_int("BL_AGENT_CONTEXT_CHARS", 250_000))

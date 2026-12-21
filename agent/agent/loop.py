@@ -43,8 +43,11 @@ class TurnClient(Protocol):
 
 @dataclass(frozen=True)
 class AgentLimits:
-    #: 仮置き。試走（2 ケース × 2 試行）のターン数を見て決める（Q-B3）。
-    max_turns: int = 30
+    #: 試走で 30 ターンを調べものに使い切ったので 50 にした（2026-12-21 第一著者）。
+    max_turns: int = 50
+    #: fetch_url と web_search を合わせた回数の上限。使い切ったら編集と見直しにターンを回させる。
+    #: 0 なら上限なし（2026-12-21 第一著者: 30 = ターン上限の 6 割）。
+    max_lookups: int = 30
     #: 他手法の実質の上限（scoring.md）にそろえる。
     time_limit_sec: float = 1200.0
     #: 送る履歴の字数がこれを超えたら古いツール結果を省略する。
@@ -113,6 +116,7 @@ def run_agent(
     references: tuple[str, ...] = ()
     nudged = False
     turns = 0
+    toolbox.max_lookups = limits.max_lookups
 
     while turns < limits.max_turns:
         if clock() - started > limits.time_limit_sec:
@@ -142,7 +146,10 @@ def run_agent(
             content = result.content
             if position == len(turn.tool_calls):
                 # 残りの手数を見せる。上限で打ち切られる前に見直しと submit を済ませられるように
-                content += f"\n\n[turn {turns} of {limits.max_turns}; {limits.max_turns - turns} left]"
+                note = f"turn {turns} of {limits.max_turns}; {limits.max_turns - turns} left"
+                if limits.max_lookups:
+                    note += f"; {toolbox.lookups_left()} lookups left"
+                content += f"\n\n[{note}]"
             reply = {"role": "tool", "tool_call_id": call.id, "content": content}
             if call.name in _ELIDABLE and result.label and not result.error:
                 labels[len(sent)] = (result.label, result.record)
